@@ -1,8 +1,8 @@
 """
-Opportunity Scout — 100% Free Version
-Uses google-genai (current SDK) + Gemini 2.5 Flash free tier.
-Scrapes verified working sources, batches them to stay under rate limits,
-and emails Ray a digest every 2 days via GitHub Actions.
+Opportunity Scout — Agentic Version
+Gemini decides what to search → Tavily searches live web → Gemini extracts opportunities.
+No hardcoded URLs. Finds freshly posted programs the way you'd discover them on social.
+100% free: Gemini 2.5 Flash (free tier) + Tavily (1000 searches/month free).
 """
 
 import os, json, hashlib, smtplib, time, requests, re
@@ -16,123 +16,11 @@ from google.genai import types
 # ── Config ────────────────────────────────────────────────────────────────────
 
 GEMINI_API_KEY  = os.environ["GEMINI_API_KEY"]
+TAVILY_API_KEY  = os.environ["TAVILY_API_KEY"]
 RECIPIENT_EMAIL = os.environ["RECIPIENT_EMAIL"]
 SENDER_EMAIL    = os.environ["SENDER_EMAIL"]
 GMAIL_APP_PW    = os.environ["GMAIL_APP_PASSWORD"]
 SEEN_FILE       = Path("seen_opportunities.json")
-
-# ── Sources (verified working as of June 2026) ────────────────────────────────
-# Batched into groups of ~4 to stay well under Gemini's free tier RPM limit.
-# Each batch gets its own API call with a delay between them.
-
-SOURCE_BATCHES = [
-
-    # Batch 1 — Hackathons
-    [
-        {
-            "url": "https://devpost.com/hackathons?open_to[]=undergraduate&status[]=upcoming",
-            "label": "Devpost — upcoming undergraduate hackathons",
-        },
-        {
-            "url": "https://www.mlh.com/seasons/2026/events",
-            "label": "MLH — official 2026 collegiate hackathon season",
-        },
-        {
-            "url": "https://devpost.com/c/artificial-intelligence",
-            "label": "Devpost — AI/ML hackathons",
-        },
-    ],
-
-    # Batch 2 — Elite fellowships
-    [
-        {
-            "url": "https://www.kleinerperkins.com/fellows/",
-            "label": "Kleiner Perkins Fellows (opens Sept each year, very prestigious)",
-        },
-        {
-            "url": "https://neo.com/scholars",
-            "label": "Neo Scholar — top CS undergrad builder program",
-        },
-        {
-            "url": "https://www.mltfellows.org/career-prep/",
-            "label": "MLT Career Prep Fellowship",
-        },
-        {
-            "url": "https://fellows.breyer.com/",
-            "label": "Breyer Capital Fellows — VC-backed student program",
-        },
-    ],
-
-    # Batch 3 — Startup & VC programs
-    [
-        {
-            "url": "https://www.startupschool.org/",
-            "label": "Y Combinator Startup School",
-        },
-        {
-            "url": "https://www.bvcp.vc/",
-            "label": "Black Venture Capital Consortium program",
-        },
-        {
-            "url": "https://www.correlation-one.com/data-science-for-all",
-            "label": "Correlation One DS4A — data science fellowship",
-        },
-    ],
-
-    # Batch 4 — Scholarships open to all universities
-    [
-        {
-            "url": "https://buildyourfuture.withgoogle.com/scholarships",
-            "label": "Google Scholarships — CS focus, all universities",
-        },
-        {
-            "url": "https://www.palantir.com/students/scholarship/",
-            "label": "Palantir Scholarship for STEM students",
-        },
-        {
-            "url": "https://www.microsoft.com/en-us/diversity/programs/scholarships",
-            "label": "Microsoft Scholarships",
-        },
-    ],
-
-    # Batch 5 — Research & AI-specific programs
-    [
-        {
-            "url": "https://research.google/programs-and-events/",
-            "label": "Google Research programs and events",
-        },
-        {
-            "url": "https://www.ai2incubator.com/",
-            "label": "AI2 Incubator — Allen Institute for AI programs",
-        },
-        {
-            "url": "https://www.nsbe.org/career-center/scholarships-and-awards/",
-            "label": "NSBE scholarships and awards (Ray is a member/leader)",
-        },
-    ],
-
-    # Batch 6 — Early signal: Hacker News (free API, no key needed)
-    # These often surface new programs days before they appear on job boards.
-    [
-        {
-            "url": "https://hn.algolia.com/api/v1/search_by_date?query=fellowship+scholarship+hackathon&tags=story&hitsPerPage=30",
-            "label": "Hacker News — recent fellowship/scholarship/hackathon stories",
-        },
-        {
-            "url": "https://hn.algolia.com/api/v1/search_by_date?query=AI+grant+research+program+student&tags=story&hitsPerPage=30",
-            "label": "Hacker News — recent AI grant and research program stories",
-        },
-    ],
-]
-
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
-    ),
-    "Accept-Language": "en-US,en;q=0.9",
-}
 
 # ── Profile ───────────────────────────────────────────────────────────────────
 
@@ -147,84 +35,179 @@ Ray is a Computer Science & Engineering student at Yale University (Ivy League).
   startup/VC programs, AI/ML research, corporate cohorts, conferences
 """
 
-SYSTEM_PROMPT = """You are an elite opportunity scout for an ambitious Yale CS student.
-You receive scraped text from opportunity websites and Hacker News.
+# ── Step 1: Gemini generates search queries ───────────────────────────────────
+
+QUERY_PROMPT = f"""You are an opportunity scout agent for this student:
+{PROFILE}
+
+Generate 12 diverse, specific search queries to find FRESHLY ANNOUNCED opportunities
+that would be perfect for Ray. Think like someone searching for things they just saw
+posted on LinkedIn, Twitter, or heard about from a friend — programs that just opened
+applications, new hackathons just announced, fellowships with upcoming deadlines.
+
+Mix these angles:
+- Recently announced hackathons (e.g. "2026 AI hackathon applications open")
+- Fellowships opening now (e.g. "engineering fellowship applications open 2026")  
+- Startup/VC programs for students (e.g. "student startup program apply 2026")
+- Scholarships with current deadlines (e.g. "CS scholarship open applications 2026")
+- Corporate cohort programs (e.g. "Google fellowship program 2026 apply now")
+- Research opportunities (e.g. "AI research program undergrad 2026 applications")
+- Under-the-radar programs (e.g. "new fellowship program CS students 2026")
+- Programs announced on LinkedIn recently (e.g. "fellowship program now accepting applications")
+
+Return ONLY a JSON array of 12 query strings. No other text.
+Example: ["query one", "query two", ...]
+"""
+
+def generate_search_queries(client) -> list[str]:
+    print("🧠 Gemini generating search queries...")
+    for attempt in range(1, 4):
+        try:
+            response = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=QUERY_PROMPT,
+            )
+            raw = response.text.strip().lstrip("```json").lstrip("```").rstrip("```").strip()
+            queries = json.loads(raw)
+            print(f"  Generated {len(queries)} queries")
+            return queries
+        except Exception as e:
+            if "503" in str(e) or "UNAVAILABLE" in str(e):
+                wait = 30 * attempt
+                print(f"  503 on attempt {attempt}, retrying in {wait}s...")
+                time.sleep(wait)
+            else:
+                print(f"  Query generation error: {e}")
+                break
+    # Fallback queries if Gemini fails
+    return [
+        "engineering fellowship applications open 2026",
+        "AI hackathon 2026 apply now students",
+        "CS undergraduate fellowship 2026 accepting applications",
+        "startup program students 2026 apply",
+        "tech scholarship open applications 2026",
+        "software engineering fellowship now accepting 2026",
+        "new hackathon announced 2026 undergraduate",
+        "venture capital student program 2026",
+        "AI research fellowship 2026 applications open",
+        "coding competition prize money 2026",
+        "diversity tech fellowship 2026 apply",
+        "student innovation program 2026 applications",
+    ]
+
+# ── Step 2: Tavily searches the live web ──────────────────────────────────────
+
+def tavily_search(query: str) -> list[dict]:
+    """Search Tavily and return list of {title, url, content} results."""
+    try:
+        r = requests.post(
+            "https://api.tavily.com/search",
+            json={
+                "api_key": TAVILY_API_KEY,
+                "query": query,
+                "search_depth": "basic",
+                "max_results": 5,
+                "include_raw_content": False,
+            },
+            timeout=15,
+        )
+        r.raise_for_status()
+        data = r.json()
+        return data.get("results", [])
+    except Exception as e:
+        print(f"  ⚠️  Tavily search failed for '{query}': {e}")
+        return []
+
+def run_all_searches(queries: list[str]) -> str:
+    """Run all queries and compile results into one text block for Gemini."""
+    print(f"🔍 Running {len(queries)} Tavily searches...")
+    all_results = []
+
+    for i, query in enumerate(queries, 1):
+        results = tavily_search(query)
+        if results:
+            block = [f"[Search {i}: '{query}']"]
+            for r in results:
+                block.append(
+                    f"TITLE: {r.get('title','')}\n"
+                    f"URL: {r.get('url','')}\n"
+                    f"SNIPPET: {r.get('content','')[:300]}"
+                )
+            all_results.append("\n".join(block))
+            print(f"  Search {i}/{len(queries)}: {len(results)} results")
+        else:
+            print(f"  Search {i}/{len(queries)}: no results")
+
+        # Small delay to be nice to the API
+        if i < len(queries):
+            time.sleep(1)
+
+    return "\n\n".join(all_results)
+
+# ── Step 3: Gemini extracts opportunities from search results ─────────────────
+
+EXTRACT_SYSTEM = """You are an elite opportunity scout for an ambitious Yale CS student.
+You receive web search results containing links and snippets about various programs.
 
 Extract every distinct, actionable opportunity and return a JSON array.
 Each item must have exactly these keys:
   name        - full program name
   org         - sponsoring organization
   type        - one of: hackathon | fellowship | scholarship | startup | research | conference
-  deadline    - deadline string, "Rolling", or "Unknown"
+  deadline    - deadline string if mentioned, "Rolling", or "Unknown"
   why_fit     - 1 sentence on why this fits Ray (Yale CS, NSBE, AI/ML, hardware)
-  apply_url   - direct application URL if present, else source page URL
-  prestige    - "High" or "Medium"
-  linkedin    - punchy first-person line Ray could post if accepted, under 20 words
+  apply_url   - most direct application URL from the search results
+  prestige    - "High" or "Medium" based on org reputation and selectivity
+  linkedin    - punchy first-person post Ray could share if accepted, under 20 words
                (start with "Honored to..." or "Excited to...")
 
 Rules:
-- EXCLUDE HBCU-exclusive programs
-- EXCLUDE expired opportunities with past deadlines
-- EXCLUDE generic job postings and internship listings
-- For HN: only extract if it's clearly an opportunity announcement, not a discussion
-- Return ONLY valid JSON array — no markdown fences, no preamble, no extra text
+- ONLY include real opportunities with actual application processes
+- EXCLUDE HBCU-exclusive programs (Ray attends Yale)
+- EXCLUDE expired programs with clearly past deadlines
+- EXCLUDE generic job postings — only programs, fellowships, hackathons, scholarships
+- If the same program appears in multiple search results, include it ONCE with best URL
+- Return ONLY a valid JSON array — no markdown fences, no preamble, no commentary
 """
 
-# ── Scraping ──────────────────────────────────────────────────────────────────
+def extract_opportunities(client, search_results_text: str) -> list[dict]:
+    print("🤖 Gemini extracting opportunities from search results...")
 
-def scrape(url: str, label: str) -> str:
-    try:
-        r = requests.get(url, headers=HEADERS, timeout=14)
-        r.raise_for_status()
-        content_type = r.headers.get("Content-Type", "")
-
-        # Hacker News Algolia JSON API
-        if "json" in content_type and "hn.algolia" in url:
-            data = r.json()
-            lines = []
-            for h in data.get("hits", []):
-                title = h.get("title") or h.get("story_title", "")
-                link  = h.get("url", "")
-                snip  = (h.get("story_text") or "")[:150]
-                if title:
-                    lines.append(f"TITLE: {title}\nURL: {link}\n{snip}")
-            text = "\n\n".join(lines)
-            return f"[Source: {label}]\n{text[:5000]}"
-
-        # Regular HTML page
-        text = re.sub(r"<[^>]+>", " ", r.text)
-        text = re.sub(r"\s+", " ", text).strip()
-        return f"[Source: {label}]\n{text[:5000]}"
-
-    except Exception as e:
-        print(f"  ⚠️  {label}: {e}")
-        return f"[Source: {label}]\n(unavailable)"
-
-# ── Gemini extraction ─────────────────────────────────────────────────────────
-
-def extract_from_batch(client, batch_chunks: list[str], batch_num: int) -> list[dict]:
-    combined = "\n\n".join(batch_chunks)
     prompt = (
-        f"Profile:\n{PROFILE}\n\n"
-        f"Scraped content:\n{combined}\n\n"
+        f"Student profile:\n{PROFILE}\n\n"
+        f"Web search results:\n{search_results_text}\n\n"
         "Extract all actionable opportunities. Return JSON array only."
     )
-    try:
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
-            contents=prompt,
-        )
-        raw = response.text.strip().lstrip("```json").lstrip("```").rstrip("```").strip()
-        result = json.loads(raw)
-        print(f"  Batch {batch_num}: extracted {len(result)} opportunities")
-        return result
-    except json.JSONDecodeError:
-        print(f"  Batch {batch_num}: JSON parse error, skipping")
-        return []
-    except Exception as e:
-        print(f"  Batch {batch_num}: API error — {e}")
-        return []
+
+    for attempt in range(1, 5):
+        try:
+            response = client.models.generate_content(
+                model="gemini-2.5-flash",
+                config=types.GenerateContentConfig(
+                    system_instruction=EXTRACT_SYSTEM
+                ),
+                contents=prompt,
+            )
+            raw = response.text.strip().lstrip("```json").lstrip("```").rstrip("```").strip()
+            result = json.loads(raw)
+            print(f"  Extracted {len(result)} opportunities")
+            return result
+
+        except json.JSONDecodeError:
+            print(f"  JSON parse error on attempt {attempt}, retrying...")
+            time.sleep(10)
+
+        except Exception as e:
+            if "503" in str(e) or "UNAVAILABLE" in str(e):
+                wait = 30 * attempt
+                print(f"  503 on attempt {attempt}, retrying in {wait}s...")
+                time.sleep(wait)
+            else:
+                print(f"  Extraction error: {e}")
+                return []
+
+    print("  All retries exhausted")
+    return []
 
 # ── Dedup ─────────────────────────────────────────────────────────────────────
 
@@ -257,45 +240,50 @@ def build_html_report(new_opps: list[dict], date_str: str) -> str:
 
     grouped: dict[str, list] = {}
     for opp in new_opps:
-        t = opp.get("type", "other")
-        grouped.setdefault(t, []).append(opp)
+        grouped.setdefault(opp.get("type", "other"), []).append(opp)
 
     sections = []
     for t, items in grouped.items():
         emoji = TYPE_EMOJI.get(t, "📌")
-        cards = []
-        for o in items:
-            high    = o.get("prestige") == "High"
-            p_color = "#16a34a" if high else "#ca8a04"
-            p_bg    = "#f0fdf4" if high else "#fefce8"
-            cards.append(f"""
-            <div style="border:1px solid #e5e7eb;border-radius:10px;padding:16px 20px;margin-bottom:12px;">
-              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
-                <div>
-                  <p style="margin:0 0 2px;font-size:16px;font-weight:600;color:#111;">{o.get('name','')}</p>
-                  <p style="margin:0;font-size:13px;color:#6b7280;">{o.get('org','')}</p>
-                </div>
-                <span style="font-size:11px;font-weight:600;color:{p_color};background:{p_bg};
-                             padding:3px 8px;border-radius:20px;white-space:nowrap;">
-                  {o.get('prestige','').upper()}
-                </span>
-              </div>
-              <p style="margin:10px 0 4px;font-size:13px;color:#374151;">🎯 {o.get('why_fit','')}</p>
-              <p style="margin:0 0 10px;font-size:12px;color:#9ca3af;">⏰ Deadline: {o.get('deadline','Unknown')}</p>
-              <p style="margin:0 0 10px;font-size:12px;color:#6b7280;font-style:italic;">"{o.get('linkedin','')}"</p>
-              <a href="{o.get('apply_url','#')}"
-                 style="display:inline-block;background:#111;color:#fff;padding:7px 16px;
-                        border-radius:6px;font-size:12px;font-weight:500;text-decoration:none;">
-                Apply →
-              </a>
-            </div>""")
+        cards = "".join([f"""
+        <div style="border:1px solid #e5e7eb;border-radius:10px;
+                    padding:16px 20px;margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;
+                      align-items:flex-start;gap:12px;">
+            <div>
+              <p style="margin:0 0 2px;font-size:16px;font-weight:600;
+                         color:#111;">{o.get('name','')}</p>
+              <p style="margin:0;font-size:13px;color:#6b7280;">{o.get('org','')}</p>
+            </div>
+            <span style="font-size:11px;font-weight:600;
+                         color:{'#16a34a' if o.get('prestige')=='High' else '#ca8a04'};
+                         background:{'#f0fdf4' if o.get('prestige')=='High' else '#fefce8'};
+                         padding:3px 8px;border-radius:20px;white-space:nowrap;">
+              {o.get('prestige','').upper()}
+            </span>
+          </div>
+          <p style="margin:10px 0 4px;font-size:13px;color:#374151;">
+            🎯 {o.get('why_fit','')}</p>
+          <p style="margin:0 0 10px;font-size:12px;color:#9ca3af;">
+            ⏰ Deadline: {o.get('deadline','Unknown')}</p>
+          <p style="margin:0 0 10px;font-size:12px;color:#6b7280;font-style:italic;">
+            "{o.get('linkedin','')}"</p>
+          <a href="{o.get('apply_url','#')}"
+             style="display:inline-block;background:#111;color:#fff;
+                    padding:7px 16px;border-radius:6px;font-size:12px;
+                    font-weight:500;text-decoration:none;">
+            Apply →
+          </a>
+        </div>""" for o in items])
 
         sections.append(f"""
         <h2 style="font-size:15px;font-weight:600;color:#111;margin:28px 0 12px;
                    padding-bottom:6px;border-bottom:2px solid #f3f4f6;">
           {emoji} {t.capitalize()}s
-          <span style="font-size:12px;font-weight:400;color:#9ca3af;">({len(items)} new)</span>
-        </h2>{"".join(cards)}""")
+          <span style="font-size:12px;font-weight:400;color:#9ca3af;">
+            ({len(items)} new)
+          </span>
+        </h2>{cards}""")
 
     return f"""<!DOCTYPE html><html><body
       style="margin:0;padding:0;background:#f9fafb;
@@ -304,7 +292,8 @@ def build_html_report(new_opps: list[dict], date_str: str) -> str:
                 border-radius:14px;border:1px solid #e5e7eb;overflow:hidden;">
       <div style="background:#111;padding:28px 32px;">
         <p style="margin:0 0 4px;font-size:11px;color:#6b7280;
-                  letter-spacing:.08em;text-transform:uppercase;">Opportunity Scout</p>
+                  letter-spacing:.08em;text-transform:uppercase;">
+          Opportunity Scout</p>
         <h1 style="margin:0 0 6px;font-size:22px;font-weight:700;color:#fff;">
           Your {date_str} digest</h1>
         <p style="margin:0;font-size:13px;color:#9ca3af;">
@@ -312,9 +301,10 @@ def build_html_report(new_opps: list[dict], date_str: str) -> str:
       </div>
       <div style="padding:24px 32px 32px;">
         {"".join(sections)}
-        <div style="margin-top:32px;padding-top:20px;border-top:1px solid #f3f4f6;text-align:center;">
+        <div style="margin-top:32px;padding-top:20px;
+                    border-top:1px solid #f3f4f6;text-align:center;">
           <p style="margin:0;font-size:12px;color:#d1d5db;">
-            Next report in ~2 days · Powered by Gemini 2.5 Flash · 100% free</p>
+            Next report in ~2 days · Gemini + Tavily · 100% free</p>
         </div>
       </div>
     </div></body></html>"""
@@ -337,24 +327,25 @@ def send_email(html: str, subject: str):
 def main():
     client = genai.Client(api_key=GEMINI_API_KEY)
     seen   = load_seen()
-    all_opps = []
 
-    print(f"🌐 Processing {len(SOURCE_BATCHES)} batches...")
+    # Step 1: Gemini generates queries tailored to Ray's profile
+    queries = generate_search_queries(client)
+    time.sleep(30)  # pause between Gemini calls
 
-    for i, batch in enumerate(SOURCE_BATCHES, 1):
-        print(f"\nBatch {i}/{len(SOURCE_BATCHES)}")
-        chunks = [scrape(s["url"], s["label"]) for s in batch]
-        opps   = extract_from_batch(client, chunks, i)
-        all_opps.extend(opps)
+    # Step 2: Tavily searches the live web for each query
+    search_results = run_all_searches(queries)
 
-        # 30s delay between batches to stay under free tier RPM (5 req/min)
-        if i < len(SOURCE_BATCHES):
-            print("  ⏳ Waiting 30s before next batch...")
-            time.sleep(30)
+    if not search_results.strip():
+        print("No search results — exiting.")
+        return
 
+    time.sleep(30)  # pause before final Gemini call
+
+    # Step 3: Gemini reads all results and extracts structured opportunities
+    all_opps = extract_opportunities(client, search_results)
     print(f"\n✅ Total extracted: {len(all_opps)}")
 
-    # Dedup
+    # Dedup against previously seen
     new_opps = [o for o in all_opps if opp_id(o) not in seen]
     print(f"📋 {len(new_opps)} new after dedup")
     for o in all_opps:
@@ -362,7 +353,7 @@ def main():
     save_seen(seen)
 
     if not new_opps:
-        print("Nothing new to report.")
+        print("Nothing new this cycle.")
         return
 
     date_str = datetime.now().strftime("%b %d, %Y")
