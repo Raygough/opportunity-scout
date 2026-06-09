@@ -2,14 +2,13 @@ name: Opportunity Scout
 
 on:
   schedule:
-    # 8 AM UTC every 2 days (= 4 AM ET)
     - cron: "0 8 */2 * *"
   workflow_dispatch:
 
 jobs:
   scout:
     runs-on: ubuntu-latest
-    timeout-minutes: 15   # batches take ~3 min total with delays
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repo
@@ -33,6 +32,7 @@ jobs:
       - name: Run scout
         env:
           GEMINI_API_KEY:      ${{ secrets.GEMINI_API_KEY }}
+          TAVILY_API_KEY:      ${{ secrets.TAVILY_API_KEY }}
           RECIPIENT_EMAIL:     ${{ secrets.RECIPIENT_EMAIL }}
           SENDER_EMAIL:        ${{ secrets.SENDER_EMAIL }}
           GMAIL_APP_PASSWORD:  ${{ secrets.GMAIL_APP_PASSWORD }}
