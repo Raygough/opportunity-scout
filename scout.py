@@ -118,10 +118,11 @@ def tavily_search(query: str) -> list[dict]:
         print(f"  ⚠️  Tavily search failed for '{query}': {e}")
         return []
 
-def run_all_searches(queries: list[str]) -> str:
-    """Run all queries and compile results into one text block for Gemini."""
+def run_all_searches(queries: list[str]) -> list[str]:
+    """Run all queries. Returns list of text chunks (one per 3 queries) for batched extraction."""
     print(f"🔍 Running {len(queries)} Tavily searches...")
-    all_results = []
+    chunks = []
+    current_chunk = []
 
     for i, query in enumerate(queries, 1):
         results = tavily_search(query)
@@ -133,16 +134,20 @@ def run_all_searches(queries: list[str]) -> str:
                     f"URL: {r.get('url','')}\n"
                     f"SNIPPET: {r.get('content','')[:300]}"
                 )
-            all_results.append("\n".join(block))
+            current_chunk.append("\n".join(block))
             print(f"  Search {i}/{len(queries)}: {len(results)} results")
         else:
             print(f"  Search {i}/{len(queries)}: no results")
 
-        # Small delay to be nice to the API
+        # Bundle every 3 searches into one chunk for Gemini
+        if len(current_chunk) == 3 or i == len(queries):
+            chunks.append("\n\n".join(current_chunk))
+            current_chunk = []
+
         if i < len(queries):
             time.sleep(1)
 
-    return "\n\n".join(all_results)
+    return chunks
 
 # ── Step 3: Gemini extracts opportunities from search results ─────────────────
 
@@ -170,12 +175,11 @@ Rules:
 - Return ONLY a valid JSON array — no markdown fences, no preamble, no commentary
 """
 
-def extract_opportunities(client, search_results_text: str) -> list[dict]:
-    print("🤖 Gemini extracting opportunities from search results...")
-
+def extract_from_chunk(client, chunk: str, chunk_num: int, total: int) -> list[dict]:
+    """Extract opportunities from one chunk of search results."""
     prompt = (
         f"Student profile:\n{PROFILE}\n\n"
-        f"Web search results:\n{search_results_text}\n\n"
+        f"Web search results:\n{chunk}\n\n"
         "Extract all actionable opportunities. Return JSON array only."
     )
 
@@ -190,23 +194,23 @@ def extract_opportunities(client, search_results_text: str) -> list[dict]:
             )
             raw = response.text.strip().lstrip("```json").lstrip("```").rstrip("```").strip()
             result = json.loads(raw)
-            print(f"  Extracted {len(result)} opportunities")
+            print(f"  Chunk {chunk_num}/{total}: {len(result)} opportunities")
             return result
 
         except json.JSONDecodeError:
-            print(f"  JSON parse error on attempt {attempt}, retrying...")
+            print(f"  Chunk {chunk_num}/{total}: JSON parse error on attempt {attempt}")
             time.sleep(10)
 
         except Exception as e:
             if "503" in str(e) or "UNAVAILABLE" in str(e):
                 wait = 30 * attempt
-                print(f"  503 on attempt {attempt}, retrying in {wait}s...")
+                print(f"  Chunk {chunk_num}/{total}: 503 attempt {attempt}, retrying in {wait}s...")
                 time.sleep(wait)
             else:
-                print(f"  Extraction error: {e}")
+                print(f"  Chunk {chunk_num}/{total}: error — {e}")
                 return []
 
-    print("  All retries exhausted")
+    print(f"  Chunk {chunk_num}/{total}: all retries exhausted")
     return []
 
 # ── Dedup ─────────────────────────────────────────────────────────────────────
@@ -328,21 +332,28 @@ def main():
     client = genai.Client(api_key=GEMINI_API_KEY)
     seen   = load_seen()
 
-    # Step 1: Gemini generates queries tailored to Ray's profile
+    # Step 1: Gemini generates search queries tailored to Ray's profile
     queries = generate_search_queries(client)
-    time.sleep(30)  # pause between Gemini calls
+    time.sleep(30)
 
-    # Step 2: Tavily searches the live web for each query
-    search_results = run_all_searches(queries)
+    # Step 2: Tavily searches the live web — returns results in chunks of 3 queries
+    chunks = run_all_searches(queries)
 
-    if not search_results.strip():
+    if not chunks:
         print("No search results — exiting.")
         return
 
-    time.sleep(30)  # pause before final Gemini call
+    # Step 3: Gemini extracts opportunities from each chunk separately
+    # (smaller prompts = fewer 503s on free tier)
+    print(f"\n🤖 Extracting from {len(chunks)} chunks...")
+    all_opps = []
+    for i, chunk in enumerate(chunks, 1):
+        opps = extract_from_chunk(client, chunk, i, len(chunks))
+        all_opps.extend(opps)
+        if i < len(chunks):
+            print("  ⏳ Waiting 30s...")
+            time.sleep(30)
 
-    # Step 3: Gemini reads all results and extracts structured opportunities
-    all_opps = extract_opportunities(client, search_results)
     print(f"\n✅ Total extracted: {len(all_opps)}")
 
     # Dedup against previously seen
