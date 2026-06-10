@@ -32,7 +32,8 @@ Ray is a Computer Science & Engineering student at Yale University (Ivy League).
 - Goals: stack resume with prestigious, selective, LinkedIn-worthy opportunities
 - NOT relevant: HBCU-exclusive programs (Ray attends Yale, not an HBCU)
 - Target: hackathons, fellowships, scholarships open to all universities,
-  startup/VC programs, AI/ML research, corporate cohorts, conferences
+  startup/VC programs, AI/ML research, corporate cohorts, conferences, sophmore-year
+  student programs, apprenticeships
 """
 
 # ── Step 1: Gemini generates search queries ───────────────────────────────────
@@ -93,6 +94,9 @@ def generate_search_queries(client) -> list[str]:
         "coding competition prize money 2026",
         "diversity tech fellowship 2026 apply",
         "student innovation program 2026 applications",
+        "software engineering summer internship 2027",
+        "early career launchpad 2027",
+        "2027 swe internship"
     ]
 
 # ── Step 2: Tavily searches the live web ──────────────────────────────────────
