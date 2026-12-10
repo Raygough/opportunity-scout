@@ -1,8 +1,8 @@
-# Opportunity Scout — 100% Free Setup Guide
+# Opportunity Scout Setup Guide
 
 Emails you a digest of new hackathons, fellowships, scholarships, and startup
-programs every 2 days. Uses Gemini 2.5 Flash (free, no credit card) + GitHub
-Actions (free). Zero ongoing cost.
+programs every 2 days. Uses Gemini 2.5 Flash + GitHub
+Actions
 
 ---
 
@@ -25,10 +25,9 @@ opportunity-scout/
 1. Go to **aistudio.google.com**
 2. Sign in with your Google account
 3. Click **Get API key** → **Create API key**
-4. Copy it — you'll add it as a GitHub secret in Step 3
+4. Copy it
 
-No credit card required. Free tier = 1,500 requests/day on Gemini 2.5 Flash.
-You'll use ~1 request per run = basically unlimited for this use case.
+You'll use ~1 request per run = basically unlimited free usage for this use case.
 
 ---
 
