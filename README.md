@@ -54,7 +54,6 @@ Gmail requires a special app password (not your regular password) for SMTP:
 3. Search "App passwords" in the search bar at the top
 4. Click it → give it a name like "Opportunity Scout"
 5. Copy the 16-character password shown (format: `xxxx xxxx xxxx xxxx`)
-   — save it now, Google won't show it again
 
 ---
 
@@ -77,9 +76,9 @@ Add all four secrets:
 
 1. Go to your repo → **Actions** tab
 2. Click **Opportunity Scout** in the left sidebar
-3. Click **Run workflow** → **Run workflow** (green button)
-4. Watch the logs — should complete in about 30–60 seconds
-5. Check your inbox (and spam folder first time)
+3. Click **Run workflow** → **Run workflow**
+4. Watch the logs
+5. Check your inbox
 
 ---
 
